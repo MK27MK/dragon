@@ -244,6 +244,15 @@
   box-shadow: var(--dragon-lifted-shadow);
 }
 
+/* Over a tab bar the held tile lets the tabs show through. */
+.dragon-tile[data-over-tabs] {
+  transition: opacity 120ms;
+}
+
+.dragon-tile[data-over-tabs="true"] {
+  opacity: 0.35;
+}
+
 /* The held tile moves every frame: on a layer of its own it moves without repainting its widget. */
 .dragon-tile.tile-lifted,
 .tiles-animating .dragon-tile {

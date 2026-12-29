@@ -1,12 +1,14 @@
 # Dragon
 
-A tiling engine for React workspaces. Drag, resize and split the tiles, and save the layout as a JSON document.
+A tiling engine for React workspaces. Drag, resize and split the tiles, stack them as tabs, and save the layout as a JSON document.
 
-![A tile dragged across a workspace, a gap resized, a corner split and three undos, then a tile dragged in live reflow mode](demo/dragon.gif)
+![A pointer drops a tile on another as a tab, reorders the tabs, drags one out, resizes a gap, splits a corner and undoes it all, then drags a tile in live reflow mode](demo/dragon.gif)
 
 | Gesture | Result |
 | --- | --- |
 | Drag a tile by its header | The other tiles fill the space it left, and a highlight shows where it will land. Escape puts everything back. |
+| Drop a tile on the middle or the tab bar of another | Makes it a tab of that tile. |
+| Drag a tab | Reorders it in its bar, moves it to another tile, or gives it a tile of its own. The free end of the bar drags the whole tile. |
 | Drag the gap between two tiles | Resizes both sides. A double click gives every split equal shares. |
 | Drag a corner inwards | Splits the tile. With Alt, resizes it along that corner. |
 
@@ -70,6 +72,12 @@ export function Workspace() {
 - **Drag modes**: `dragMode` in the `host` returns the behavior of other tiles while you drag one.
   - `"standard"`, the default: they fill the space the tile left, a highlight shows where it will land, and they make room when you drop it. The saved layout changes only on the drop.
   - `"live-reflow"`: they make room as you drag. The highlight shows when the host's `showsDropPreview` returns `true`.
+- **Tabs**: off by default. Set `hasTabs: true` in the `host` to turn them on, with the gestures above.
+  - `defaultTabComponent` draws each tab, as it draws the header of a tile with one widget.
+  - From code, the `within` direction makes a tab: `api.addPanel({ …, position: { referencePanel: "left", direction: "within" } })`. `panel.api.setActive()` brings a tab forward.
+  - With a tab focused, the arrow keys, Home and End switch tabs, and Delete closes the tab.
+  - A widget behind another tab stays mounted and keeps its state. `isVisible` on its `api` is false meanwhile.
+  - With tabs off, the tabs of a saved layout open as separate tiles.
 - **Corner splits**: pass `onCornerSplit` and call `startCornerDrag` in it. Without it, corners only resize.
 
 ## Look

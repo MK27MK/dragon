@@ -1,7 +1,7 @@
 {
   "name": "@mk27mk/dragon",
-  "version": "0.1.0",
-  "description": "A tiling engine for React workspaces: drag, resize and split tiles, and the layout is a document you can save.",
+  "version": "0.2.0",
+  "description": "A tiling engine for React workspaces: drag, resize, split and stack tiles as tabs, and the layout is a document you can save.",
   "license": "UNLICENSED",
   "repository": "github:MK27MK/dragon",
   "type": "module",

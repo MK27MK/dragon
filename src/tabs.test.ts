@@ -165,6 +165,20 @@ describe.each(["standard", "live-reflow"] as const)("tab drags in %s mode", (mod
     expect(tabs()).toEqual(["Da", "B", "C"]);
   });
 
+  it("shows the new tab in the bar before the release, and takes it out as the aim leaves", () => {
+    const { api, root, begin, move } = setup(host);
+    begin("d", { at: { x: 1000, y: 300 } });
+    move(20, BAR_Y);
+    expect(api.tabsOf("a")).toEqual(["d", "a"]);
+    expect(api.tabsOf("d")).toEqual(["d"]);
+    move(600, 700);
+    expect(api.tabsOf("a")).toEqual(["a"]);
+    move(20, BAR_Y);
+    escape();
+    expect(api.tabsOf("a")).toEqual(["a"]);
+    expectClean(root);
+  });
+
   it("reorders the tabs of a tile", () => {
     const { begin, move, drop, tabs, elementOf } = setupStack(host);
     const { left } = elementOf("c").getBoundingClientRect();

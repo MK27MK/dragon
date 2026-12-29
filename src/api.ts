@@ -460,20 +460,22 @@ export class DragonApi {
 
   /**
    * Draws the tiles where `tree` has them, and leaves the layout, so also what an app saves, as it
-   * is. A tile missing from `tree` keeps its place. The next `setTree` ends the preview.
+   * is. A tile missing from `tree` keeps its place. Null or the next `setTree` ends the preview.
+   * `draggedIds` are the widgets of the held tile, which keeps a tab bar of its own.
    */
-  preview(tree: Node): void {
+  preview(tree: Node | null, draggedIds: readonly string[] = []): void {
     this.#preview = tree;
+    this.#draggedIds = draggedIds;
     this.draw();
     if (this.host.hasTabs) this.notifyRender();
   }
 
-  /** The widgets in the tab bar over `id`, as drawn: the bar of a dragged tile has the tabs that the drag carries. */
+  #draggedIds: readonly string[] = [];
+
+  /** The widgets in the tab bar over `id`, as drawn. */
   tabsOf(id: string): readonly string[] {
-    const previewed = tileOf(this.#preview, id);
-    if (previewed) return tabsOf(previewed);
-    const tabs = tabsOf(tileOf(this.#tree, id) ?? leaf(id));
-    return this.#preview ? tabs.filter((tab) => !hasLeaf(this.#preview!, tab)) : tabs;
+    if (this.#preview && this.#draggedIds.includes(id)) return this.#draggedIds;
+    return tabsOf(tileOf(this.#preview ?? this.#tree, id) ?? leaf(id));
   }
 
   #sashes: Sash[] = [];

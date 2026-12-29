@@ -1,7 +1,7 @@
 /**
  * Dragon: a tiling engine for React workspaces.
  *
- * The workspace is a binary space partitioning (BSP) tree of single tiles (`tree.ts`), serving a layout
+ * The workspace is a binary space partitioning (BSP) tree of tiles (`tree.ts`), serving a layout
  * document an app can save (`serialize.ts`) through one API (`api.ts`).
  */
 export { DragonApi, DragonPanel, DragonPanelApi, NO_HOST } from "./api";

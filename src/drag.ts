@@ -154,6 +154,7 @@ function lift(element: HTMLElement): void {
 function settle(api: DragonApi): void {
   api.element?.querySelectorAll<HTMLElement>(`.${LIFTED_CLASS}`).forEach((element) => {
     element.classList.remove(LIFTED_CLASS);
+    delete element.dataset.overTabs;
     FLOATING_STYLES.forEach((property) => element.style.removeProperty(property));
   });
   api.draw();
@@ -251,6 +252,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   let landing = treeAtStart;
   /** The zone of the tab a release makes; null for any other drop. */
   let tabZone: DropZone | null = null;
+  let previewedZone: DropZone | null = null;
   let barHeightPx = 0;
   /** The zone that made that move, as it was drawn then: the move holds while the aim stays in it. */
   let committed: DropZone | null = null;
@@ -307,6 +309,22 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     return drawn;
   };
 
+  /** The tree drawn under the held tile when it is not `api.tree`. In live reflow a tile that the drag took a tab from shows its next one. */
+  const shownTree = () => vacated ?? (revealedId && treeAtStart && !hasMoved ? showTab(treeAtStart, revealedId) : null);
+
+  /** Draws the tab a release makes in the bar it goes in, behind the tab in front there. */
+  const previewTab = () => {
+    if (tabZone === previewedZone) return;
+    previewedZone = tabZone;
+    const base = shownTree() ?? api.tree;
+    const target = tabZone?.placement;
+    if (!base || !target || !("tabIndex" in target)) return api.preview(shownTree(), tabsOf(dragged));
+    const frontId = tileOf(base, target.tileId)?.id ?? target.tileId;
+    // The tab bar the drag started from already has the dragged tab. Any other tile leaves the held one its place.
+    const others = tabsOf(tileOf(base, target.tileId) ?? leaf(frontId)).includes(panel.id) ? remove(base, dragged) : base;
+    if (others) api.preview(showTab(insertTab(others, target.tileId, dragged, target.tabIndex), frontId), tabsOf(dragged));
+  };
+
   const begin = (now: number) => {
     if (shownId !== panel.id) api.setActivePanel(panel.id);
     measureHost();
@@ -316,9 +334,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     liftShield = shieldPage("grabbing");
     stopGliding(panel.element);
     lift(panel.element);
-    // In live reflow the tile keeps its place, and shows its next tab when the drag takes one.
-    const shownTree = vacated ?? (revealedId && treeAtStart ? showTab(treeAtStart, revealedId) : null);
-    if (shownTree) animateLayout(api, () => api.preview(shownTree), panel.id);
+    if (vacated || revealedId) animateLayout(api, () => api.preview(shownTree(), tabsOf(dragged)), panel.id);
     trash.begin(panel.id);
     started = true;
     renderedAt = now;
@@ -392,7 +408,9 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     const viewport = viewportNow();
     if (vacated) aimLanding(viewport);
     else retarget(now, viewport);
+    previewTab();
     const element = panel.element;
+    if (api.host.hasTabs) element.dataset.overTabs = String(Boolean(tabZone?.preview));
     if (!element.classList.contains(LIFTED_CLASS)) lift(element);
     const slot = slotOf(viewport);
     const heldSize = vacated
@@ -526,7 +544,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     if (options.discardOnCancel) return discard();
     if (!started) return;
     // The tree is put back exactly as it was: an undo of a pending gesture, not a reconstruction.
-    if ((hasMoved || vacated || revealedId) && treeAtStart && samePanels(api, participantIds)) animateLayout(api, () => api.setTree(treeAtStart));
+    if ((hasMoved || vacated || revealedId || previewedZone) && treeAtStart && samePanels(api, participantIds)) animateLayout(api, () => api.setTree(treeAtStart));
     land();
   };
 
