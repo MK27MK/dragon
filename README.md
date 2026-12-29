@@ -1,5 +1,7 @@
 # Dragon
 
+![A silver dragon roars on a rock, wings spread, with the React atom glowing blue in its chest](.github/dragon.webp)
+
 A tiling engine for React workspaces. Drag, resize and split the tiles, stack them as tabs, and save the layout as a JSON document.
 
 ![A pointer drops a tile on another as a tab, reorders the tabs, drags one out, resizes a gap, splits a corner and undoes it all, then drags a tile in live reflow mode](demo/dragon.gif)
