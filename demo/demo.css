@@ -1,0 +1,168 @@
+:root {
+  color-scheme: light dark;
+  --ember: light-dark(#c8401a, #ff7a4d);
+  --desk: light-dark(#e9e7e2, #0e0e10);
+  --ink-soft: light-dark(#5c5952, #a3a1a8);
+  --dragon-background: light-dark(#fbfaf8, #19191c);
+  --dragon-border: light-dark(#d8d4cc, #2b2b30);
+  --dragon-radius: 10px;
+  --dragon-highlight: var(--ember);
+  --dragon-slot-border: var(--ember);
+  --dragon-slot-background: color-mix(in srgb, var(--ember) 10%, transparent);
+}
+
+body {
+  margin: 0;
+  background: var(--desk);
+  color: CanvasText;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+.hint {
+  flex: 1;
+  color: var(--ink-soft);
+}
+
+.modes {
+  display: flex;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--dragon-border);
+  border-radius: 8px;
+}
+
+/* Off screen, not hidden: screen readers name the group with it. */
+.modes legend,
+.modes input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.modes label {
+  padding: 3px 10px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.modes label:has(:checked) {
+  background: color-mix(in srgb, var(--ember) 18%, transparent);
+  color: CanvasText;
+}
+
+.modes label:has(:focus-visible) {
+  outline: 2px solid var(--ember);
+  outline-offset: 1px;
+}
+
+.toolbar button {
+  padding: 5px 12px;
+  border: 1px solid var(--dragon-border);
+  border-radius: 7px;
+  background: var(--dragon-background);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.toolbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+  padding: 0 14px 14px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 6px 14px;
+  font-weight: 600;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.header button {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.header button:hover {
+  background: color-mix(in srgb, CanvasText 10%, transparent);
+  color: inherit;
+}
+
+.wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--ember);
+}
+
+.clock {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: 44px;
+  font-weight: 300;
+}
+
+.notes {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 4px 14px 14px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+.tasks {
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  padding: 4px 14px 14px;
+  overflow: auto;
+  list-style: none;
+}
+
+.tasks label {
+  display: flex;
+  gap: 10px;
+  padding: 5px 0;
+}
+
+.tasks input {
+  accent-color: var(--ember);
+}

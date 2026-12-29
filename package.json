@@ -1,0 +1,47 @@
+{
+  "name": "@mk27mk/dragon",
+  "version": "0.1.0",
+  "description": "A tiling engine for React workspaces: drag, resize and split tiles, and the layout is a document you can save.",
+  "license": "UNLICENSED",
+  "repository": "github:MK27MK/dragon",
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts",
+    "./dragon.css": "./src/dragon.css"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.*"
+  ],
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "demo": "vite demo",
+    "demo:build": "vite build demo",
+    "test": "vitest run",
+    "typecheck": "tsc"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "react-dom": ">=18",
+    "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "jsdom": "27.4.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "typescript": "^5",
+    "vite": "^8.3.2",
+    "vitest": "^5.0.3"
+  }
+}
