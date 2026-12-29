@@ -37,7 +37,7 @@ function openDefaultLayout(api: DragonApi) {
   api.addPanel({ id: "wave", component: "Wave", title: "Wave" });
   api.addPanel({ id: "clock", component: "Clock", title: "Clock", position: { referencePanel: "wave", direction: "right" } });
   api.addPanel({ id: "notes", component: "Notes", title: "Notes", position: { referencePanel: "clock", direction: "below" } });
-  api.addPanel({ id: "tasks", component: "Tasks", title: "Tasks", position: { referencePanel: "wave", direction: "below" } });
+  api.addPanel({ id: "tasks", component: "Tasks", title: "Tasks", position: { referencePanel: "notes", direction: "within" } });
 }
 
 function openSavedLayout(api: DragonApi) {
@@ -60,7 +60,7 @@ function Header({ api, containerApi }: DragonPanelProps) {
         if (!(event.target as Element).closest("button")) startTileDrag(containerApi, api, event.nativeEvent);
       }}
     >
-      {api.title}
+      <span>{api.title}</span>
       <button type="button" aria-label={`Close ${api.title}`} onClick={close}>
         ×
       </button>
@@ -87,7 +87,13 @@ function App() {
   const [mode, setMode] = useState<DragMode>(() => (localStorage.getItem(MODE_KEY) === "live-reflow" ? "live-reflow" : "standard"));
   const modeRef = useRef(mode);
   // Dragon reads its host once, as it mounts, and calls `dragMode` as each drag starts.
-  const [host] = useState(() => ({ ...NO_HOST, recordStep: record, showsDropPreview: () => true, dragMode: () => modeRef.current }));
+  const [host] = useState(() => ({
+    ...NO_HOST,
+    recordStep: record,
+    showsDropPreview: () => true,
+    dragMode: () => modeRef.current,
+    hasTabs: true,
+  }));
   const chooseMode = (next: DragMode) => {
     modeRef.current = next;
     localStorage.setItem(MODE_KEY, next);
@@ -110,7 +116,7 @@ function App() {
     <>
       <nav className="toolbar">
         <strong>Dragon</strong>
-        <span className="hint">Drag a header to move a tile, a gap to resize, a corner to split.</span>
+        <span className="hint">Drag a header to move a tile, or onto another tile to make a tab.</span>
         <fieldset className="modes">
           <legend>Drag mode</legend>
           {MODES.map(({ value, label, description }) => (

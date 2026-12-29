@@ -3,23 +3,24 @@ import type { Edge, Rect } from "./drop-target";
 export type { Edge, Rect };
 
 /**
- * Dragon's layout: a binary space partition of single tiles. A leaf is one
- * widget; a split lays its children along one axis, each taking a fraction of
- * the span. Fractions, never pixels, so a window resize, a gap change and a
- * restore are lossless.
+ * Dragon's layout: a binary space partition of tiles. A leaf is a tile, which
+ * shows one widget; a split lays its children along one axis, each taking a
+ * fraction of the span. Fractions, never pixels, so a window resize, a gap
+ * change and a restore are lossless.
  */
 export type WidgetId = string;
 
 export type Dir = "row" | "col";
 
-export type Node =
-  | {
-      t: "leaf";
-      id: WidgetId;
-      /** Reserved: the widgets stacked as tabs in this tile, the first being `id`. Unused for now. */
-      widgets?: readonly WidgetId[];
-    }
-  | { t: "split"; dir: Dir; kids: readonly Node[]; sizes: readonly number[] };
+export type Leaf = {
+  t: "leaf";
+  /** The widget the tile shows, which names the tile. */
+  id: WidgetId;
+  /** The widgets of a tile with tabs, `id` among them, in the order of the tabs. Missing on a tile of one widget. */
+  widgets?: readonly WidgetId[];
+};
+
+export type Node = Leaf | { t: "split"; dir: Dir; kids: readonly Node[]; sizes: readonly number[] };
 
 /** How a tree becomes rectangles: the space between tiles and the smallest a tile may be, both in pixels. */
 export type Metrics = { gap: number; min: number };
@@ -32,7 +33,17 @@ export type Path = readonly number[];
 /** A draggable edge between two children of one split. */
 export type Sash = { path: Path; index: number; dir: Dir; rect: Rect };
 
-export const leaf = (id: WidgetId): Node => ({ t: "leaf", id });
+export const leaf = (id: WidgetId): Leaf => ({ t: "leaf", id });
+
+/** A tile of `widgets` as tabs, showing `id`. */
+export const stack = (widgets: readonly WidgetId[], id: WidgetId = widgets[0]): Leaf => (widgets.length > 1 ? { t: "leaf", id, widgets } : leaf(id));
+
+/** The widgets of a tile, in the order of its tabs. */
+export const tabsOf = (tile: Leaf): readonly WidgetId[] => tile.widgets ?? [tile.id];
+
+const asLeaf = (moved: WidgetId | Leaf): Leaf => (typeof moved === "string" ? leaf(moved) : moved);
+
+const holds = (node: Node, id: WidgetId): boolean => node.t === "leaf" && tabsOf(node).includes(id);
 
 export const isRow = (dir: Dir) => dir === "row";
 
@@ -79,19 +90,23 @@ export function flatten(node: Node): Node {
   return { t: "split", dir: node.dir, kids, sizes: normalize(sizes) };
 }
 
-export function leafIds(node: Node, out: WidgetId[] = []): WidgetId[] {
-  if (node.t === "leaf") out.push(node.id);
-  else node.kids.forEach((kid) => leafIds(kid, out));
-  return out;
-}
+/** The tiles of a tree, in the order they are laid out. */
+export const tilesOf = (node: Node): Leaf[] => (node.t === "leaf" ? [node] : node.kids.flatMap(tilesOf));
 
-export const hasLeaf = (node: Node, id: WidgetId): boolean =>
-  node.t === "leaf" ? node.id === id : node.kids.some((kid) => hasLeaf(kid, id));
+/** The widget each tile shows. `widgetIds` has the ones behind another tab too. */
+export const leafIds = (node: Node): WidgetId[] => tilesOf(node).map(({ id }) => id);
+
+export const widgetIds = (node: Node): WidgetId[] => tilesOf(node).flatMap(tabsOf);
+
+/** The tile that holds a widget, shown or behind another tab. */
+export const tileOf = (node: Node | null, id: WidgetId): Leaf | undefined => (node ? tilesOf(node).find((tile) => holds(tile, id)) : undefined);
+
+export const hasLeaf = (node: Node, id: WidgetId): boolean => tileOf(node, id) !== undefined;
 
 /** The direction of the split a tile sits in; the root's own direction when it is the only tile. */
 export function parentDirOf(node: Node, id: WidgetId, fallback: Dir = "row"): Dir {
   if (node.t === "leaf") return fallback;
-  if (node.kids.some((kid) => kid.t === "leaf" && kid.id === id)) return node.dir;
+  if (node.kids.some((kid) => holds(kid, id))) return node.dir;
   for (const kid of node.kids) if (hasLeaf(kid, id)) return parentDirOf(kid, id, node.dir);
   return fallback;
 }
@@ -104,7 +119,7 @@ export function parentDirOf(node: Node, id: WidgetId, fallback: Dir = "row"): Di
  */
 export function sameArrangement(a: Node | null, b: Node | null): boolean {
   if (!a || !b) return a === b;
-  if (a.t === "leaf" || b.t === "leaf") return a.t === "leaf" && b.t === "leaf" && a.id === b.id;
+  if (a.t === "leaf" || b.t === "leaf") return a.t === "leaf" && b.t === "leaf" && a.id === b.id && tabsOf(a).join("\n") === tabsOf(b).join("\n");
   if (a.dir !== b.dir || a.kids.length !== b.kids.length) return false;
   return a.kids.every((kid, index) => sameArrangement(kid, b.kids[index]));
 }
@@ -130,9 +145,9 @@ export function replaceAt(node: Node, path: Path, make: (found: Node) => Node): 
   return { t: "split", dir: node.dir, kids, sizes: [...node.sizes] };
 }
 
-/** The nodes from the root down to leaf `id`, the leaf last; empty when it is not in the tree. */
+/** The nodes from the root down to the tile of `id`, the tile last; empty when it is not in the tree. */
 export function pathOf(root: Node, id: WidgetId): Node[] {
-  if (root.t === "leaf") return root.id === id ? [root] : [];
+  if (root.t === "leaf") return holds(root, id) ? [root] : [];
   for (const kid of root.kids) {
     const below = pathOf(kid, id);
     if (below.length) return [root, ...below];
@@ -164,19 +179,21 @@ export function containersAt(root: Node, id: WidgetId, edge: Edge): Node[] {
 /* ----------------------------------- operations ---------------------------------- */
 
 /**
- * `id` placed against one edge of `targetId`. When the target's split already
- * runs along the edge's axis the tile becomes its sibling, taking half of the
- * target's share; otherwise the target is replaced by a split of the two.
- * Nothing outside the target's share moves. With `level` above 0 the target is
- * the container `containersAt` gives at that depth, the leaf's row or column.
+ * `moved`, a widget or a tile with its tabs, placed against one edge of the
+ * tile of `targetId`. When the target's split already runs along the edge's
+ * axis the tile becomes its sibling, taking half of the target's share;
+ * otherwise the target is replaced by a split of the two. Nothing outside the
+ * target's share moves. With `level` above 0 the target is the container
+ * `containersAt` gives at that depth, the leaf's row or column.
  */
-export function insert(root: Node, targetId: WidgetId, edge: Edge, id: WidgetId, level = 0): Node {
+export function insert(root: Node, targetId: WidgetId, edge: Edge, moved: WidgetId | Leaf, level = 0): Node {
+  const tile = asLeaf(moved);
   const dir = axisOf(edge);
   const lead = isLeading(edge);
   const containers = containersAt(root, targetId, edge);
   const target = (level > 0 ? containers[Math.min(level, containers.length) - 1] : undefined) ?? pathOf(root, targetId).at(-1);
   const place = (node: Node): Node => {
-    if (node === target) return split(dir, lead ? [leaf(id), node] : [node, leaf(id)], [0.5, 0.5]);
+    if (node === target) return split(dir, lead ? [tile, node] : [node, tile], [0.5, 0.5]);
     if (node.t === "leaf") return node;
     const index = node.kids.indexOf(target!);
     if (index >= 0 && node.dir === dir) {
@@ -185,7 +202,7 @@ export function insert(root: Node, targetId: WidgetId, edge: Edge, id: WidgetId,
       const half = sizes[index] / 2;
       sizes[index] = half;
       const at = lead ? index : index + 1;
-      kids.splice(at, 0, leaf(id));
+      kids.splice(at, 0, tile);
       sizes.splice(at, 0, half);
       return { t: "split", dir: node.dir, kids, sizes };
     }
@@ -194,22 +211,56 @@ export function insert(root: Node, targetId: WidgetId, edge: Edge, id: WidgetId,
   return flatten(place(root));
 }
 
-/** `id` placed against one edge of the whole workspace, taking `share` of it. */
-export function insertAtRoot(root: Node | null, edge: Edge, id: WidgetId, share = 0.3): Node {
-  if (!root) return leaf(id);
+/** `moved`, a widget or a tile with its tabs, placed against one edge of the whole workspace, taking `share` of it. */
+export function insertAtRoot(root: Node | null, edge: Edge, moved: WidgetId | Leaf, share = 0.3): Node {
+  const tile = asLeaf(moved);
+  if (!root) return tile;
   const lead = isLeading(edge);
-  const kids = lead ? [leaf(id), root] : [root, leaf(id)];
+  const kids = lead ? [tile, root] : [root, tile];
   const sizes = lead ? [share, 1 - share] : [1 - share, share];
   return flatten(split(axisOf(edge), kids, sizes));
 }
 
-/** The tree without `id`: its share goes to its siblings in proportion — i3's rule — and the tree flattens. */
-export function remove(root: Node, id: WidgetId): Node | null {
-  if (root.t === "leaf") return root.id === id ? null : root;
+/** The tree with each tile replaced by `change`'s result. */
+function mapTiles(node: Node, change: (tile: Leaf) => Leaf): Node {
+  return node.t === "leaf" ? change(node) : { t: "split", dir: node.dir, kids: node.kids.map((kid) => mapTiles(kid, change)), sizes: [...node.sizes] };
+}
+
+/** `moved` as tabs of the tile of `targetId`, before its tab number `index`, or at the end when `index` is missing. The tile shows `moved`. */
+export function insertTab(root: Node, targetId: WidgetId, moved: WidgetId | Leaf, index?: number): Node {
+  const movedTile = asLeaf(moved);
+  return mapTiles(root, (tile) => {
+    if (!holds(tile, targetId)) return tile;
+    const widgets = [...tabsOf(tile)];
+    widgets.splice(index ?? widgets.length, 0, ...tabsOf(movedTile));
+    return stack(widgets, movedTile.id);
+  });
+}
+
+/** The tree with `id` in front in its tile; the same tree when it already is, or when no tile holds it. */
+export function showTab(root: Node, id: WidgetId): Node {
+  const target = tileOf(root, id);
+  return !target || target.id === id ? root : mapTiles(root, (tile) => (tile === target ? stack(tabsOf(tile), id) : tile));
+}
+
+/**
+ * The tree without `moved`, a widget or a tile with its tabs. A tile left with
+ * other tabs shows the next one, or the last; the share of a tile left with
+ * none goes to its siblings in proportion — i3's rule — and the tree flattens.
+ */
+export function remove(root: Node, moved: WidgetId | Leaf): Node | null {
+  if (root.t === "leaf") {
+    const movedWidgets = tabsOf(asLeaf(moved));
+    const tabs = tabsOf(root);
+    const remainingTabs = tabs.filter((id) => !movedWidgets.includes(id));
+    if (remainingTabs.length === tabs.length) return root;
+    if (remainingTabs.length === 0) return null;
+    return stack(remainingTabs, tabs.slice(tabs.indexOf(root.id)).find((id) => remainingTabs.includes(id)) ?? remainingTabs.at(-1));
+  }
   const kids: Node[] = [];
   const sizes: number[] = [];
   root.kids.forEach((kid, index) => {
-    const kept = remove(kid, id);
+    const kept = remove(kid, moved);
     if (!kept) return;
     kids.push(kept);
     sizes.push(root.sizes[index]);
@@ -218,24 +269,21 @@ export function remove(root: Node, id: WidgetId): Node | null {
   return flatten({ t: "split", dir: root.dir, kids, sizes: normalize(sizes) });
 }
 
-/** Two tiles exchanged. Geometry untouched: the only rearrangement provably free of side effects. */
+/** The tiles of two widgets exchanged. Geometry untouched: the only rearrangement provably free of side effects. */
 export function swap(root: Node, a: WidgetId, b: WidgetId): Node {
-  if (a === b) return root;
-  const exchange = (node: Node): Node => {
-    if (node.t === "leaf") return node.id === a ? { ...node, id: b } : node.id === b ? { ...node, id: a } : node;
-    return { t: "split", dir: node.dir, kids: node.kids.map(exchange), sizes: [...node.sizes] };
-  };
-  return flatten(exchange(root));
+  const [first, second] = [tileOf(root, a), tileOf(root, b)];
+  if (!first || !second || first === second) return root;
+  return flatten(mapTiles(root, (tile) => (tile === first ? second : tile === second ? first : tile)));
 }
 
 /**
- * `id` moved beside its sibling `targetId` in the split they share along
+ * The tile of `id` moved beside its sibling, the tile of `targetId`, in the split they share along
  * `edge`'s axis, every tile keeping its own share: a reorder changes the order
  * and nothing else. Null when the two are not siblings along that axis.
  */
 export function reorder(root: Node, id: WidgetId, targetId: WidgetId, edge: Edge): Node | null {
   if (root.t === "leaf") return null;
-  const indexOf = (leafId: WidgetId, kids: readonly Node[]) => kids.findIndex((kid) => kid.t === "leaf" && kid.id === leafId);
+  const indexOf = (leafId: WidgetId, kids: readonly Node[]) => kids.findIndex((kid) => holds(kid, leafId));
   const from = indexOf(id, root.kids);
   if (from >= 0 && indexOf(targetId, root.kids) >= 0) {
     if (root.dir !== axisOf(edge) || id === targetId) return null;

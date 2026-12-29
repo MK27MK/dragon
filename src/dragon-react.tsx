@@ -1,9 +1,9 @@
 "use client";
 
 import { DragonApi, type DragonHost, type DragonPanel, type DragonPanelApi } from "./api";
-import { CORNERS, startCornerDrag, type Corner } from "./drag";
+import { CORNERS, startCornerDrag, startTileDrag, type Corner } from "./drag";
 import { layoutGestureState } from "./layout-gesture-state";
-import { whenSettled } from "./motion";
+import { animateLayout, whenSettled } from "./motion";
 import { equalizeLayout, startSashDrag } from "./sash-drag";
 import { METRICS, type Metrics } from "./tree";
 import { type ComponentType, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -25,12 +25,25 @@ export type DragonReactProps = {
   onReady: (event: DragonReadyEvent) => void;
   /** The widgets by `component` name. An entry named `data` draws the widgets missing from `components`. */
   components: Record<string, ComponentType<DragonPanelProps>>;
+  /** Draws the header of a widget, which is its tab in a tile with several. */
   defaultTabComponent?: ComponentType<DragonPanelProps>;
   /** Makes a widget for a corner split; without it a corner only resizes. */
   onCornerSplit?: (api: DragonApi, panelId: string, event: PointerEvent, corner: Corner) => void;
   /** The app's history and trash, which the gestures hand their steps to; none without it. */
   host?: DragonHost;
 };
+
+/** Draws the component again when the tiles, their tabs or titles, or the active widget change. */
+function useRevision(api: DragonApi): void {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const subscriptions = [api.onDidRender(listener), api.onDidActivePanelChange(listener), api.onDidMaximizedGroupChange(listener)];
+      return () => subscriptions.forEach((subscription) => subscription.dispose());
+    },
+    [api],
+  );
+  useSyncExternalStore(subscribe, () => api.revision, () => 0);
+}
 
 /**
  * The workspace's tiles. React draws one tile per widget and nothing else:
@@ -61,14 +74,7 @@ export function DragonReact({ theme, onReady, components, defaultTabComponent, o
     api.setMetrics(metrics);
   }, [api, metrics]);
 
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const subscriptions = [api.onDidRender(listener), api.onDidActivePanelChange(listener), api.onDidMaximizedGroupChange(listener)];
-      return () => subscriptions.forEach((subscription) => subscription.dispose());
-    },
-    [api],
-  );
-  useSyncExternalStore(subscribe, () => api.revision, () => 0);
+  useRevision(api);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
@@ -98,6 +104,7 @@ export function DragonReact({ theme, onReady, components, defaultTabComponent, o
           title={panel.title}
           params={panel.params}
           isActive={panel.id === activeId}
+          isTabPanel={api.tabsOf(panel.id).length > 1}
           Content={components[panel.component] ?? components.data}
           Header={defaultTabComponent}
           onCornerSplit={onCornerSplit}
@@ -114,6 +121,8 @@ type TileProps = {
   title: string | undefined;
   params: Record<string, unknown>;
   isActive: boolean;
+  /** Whether the tile has other tabs. */
+  isTabPanel: boolean;
   Content: ComponentType<DragonPanelProps> | undefined;
   Header: ComponentType<DragonPanelProps> | undefined;
   onCornerSplit: DragonReactProps["onCornerSplit"];
@@ -157,8 +166,86 @@ const Mount = memo(function Mount({ Component, api, containerApi, params }: Moun
   return <Component api={api} containerApi={containerApi} params={params} />;
 });
 
+const tabId = (panel: DragonPanel, tab: DragonPanel) => `dragon-tab-${panel.mountKey}-${tab.mountKey}`;
+const bodyId = (panel: DragonPanel) => `dragon-body-${panel.mountKey}`;
+
+/**
+ * The headers of a tile's widgets, side by side as its tabs; a lone header is the tile's own.
+ *
+ * Every widget of the tile draws this bar with its own tab selected, so a change of tab shows the
+ * bar of another tile element and renders none.
+ * shortcut: a tile with n tabs mounts n × n headers; share one bar per tile if tiles come to hold dozens.
+ */
+function TabBar({ api, panel, Header }: { api: DragonApi; panel: DragonPanel; Header: ComponentType<DragonPanelProps> | undefined }) {
+  useRevision(api);
+  const tabs = api.tabsOf(panel.id).flatMap((id) => api.getPanel(id) ?? []);
+  const isTabList = tabs.length > 1;
+
+  const show = (tab: DragonPanel) => {
+    api.setActivePanel(tab.id);
+    // The bar of the widget now in front is another element, which takes the focus over.
+    tab.element.querySelector<HTMLElement>('.dragon-tab[aria-selected="true"]')?.focus();
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // Keys pressed in a control of a header are its own.
+    if (event.target !== event.currentTarget) return;
+    const index = tabs.indexOf(panel);
+    const next = {
+      ArrowLeft: tabs.at(index - 1),
+      ArrowRight: tabs[(index + 1) % tabs.length],
+      Home: tabs[0],
+      End: tabs.at(-1),
+      Delete: tabs[index + 1] ?? tabs[index - 1],
+    }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    if (event.key === "Delete") {
+      const layoutBefore = api.toJSON();
+      animateLayout(api, () => panel.api.close());
+      api.host.recordStep(layoutBefore);
+      // The last widget of the tile has no tab to focus.
+      if (tabs.length === 2) return next.focus();
+    }
+    show(next);
+  };
+
+  return (
+    <div
+      className="dragon-header"
+      role={isTabList ? "tablist" : undefined}
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) startTileDrag(api, panel.api, event.nativeEvent, { isWholeTile: true });
+      }}
+    >
+      {tabs.map((tab) => (
+        <div
+          key={tab.mountKey}
+          className="dragon-tab"
+          {...(isTabList && {
+            role: "tab",
+            id: tabId(panel, tab),
+            tabIndex: tab === panel ? 0 : -1,
+            "aria-label": tab.title ?? tab.id,
+            "aria-selected": tab === panel,
+            "aria-controls": bodyId(tab),
+            "aria-keyshortcuts": "Delete",
+            onKeyDown,
+            onPointerDown: (event: React.PointerEvent) => {
+              // A press on a button of a tab must reach its click, which a change of tab would take away.
+              if (event.button === 0 && !(event.target as Element).closest("button, a, input")) api.setActivePanel(tab.id);
+            },
+          })}
+        >
+          {Header ? <Mount Component={Header} api={tab.api} containerApi={api} params={tab.params} title={tab.title} /> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Memoized: a change of the active widget draws the two tiles it concerns, not every tile. */
-const Tile = memo(function Tile({ api, panel, title, params, isActive, Content, Header, onCornerSplit }: TileProps) {
+const Tile = memo(function Tile({ api, panel, title, params, isActive, isTabPanel, Content, Header, onCornerSplit }: TileProps) {
   const attach = useCallback(
     (element: HTMLDivElement | null) => {
       api.attach(panel, element);
@@ -184,8 +271,16 @@ const Tile = memo(function Tile({ api, panel, title, params, isActive, Content, 
       onPointerDownCapture={activate}
       onFocusCapture={activate}
     >
-      <div className="dragon-header">{Header ? <Mount Component={Header} {...props} /> : null}</div>
-      <div className="dragon-body" tabIndex={-1}>
+      {api.host.hasTabs ? (
+        <TabBar api={api} panel={panel} Header={Header} />
+      ) : (
+        <div className="dragon-header">{Header ? <Mount Component={Header} {...props} /> : null}</div>
+      )}
+      <div
+        className="dragon-body"
+        tabIndex={-1}
+        {...(isTabPanel && { role: "tabpanel", id: bodyId(panel), "aria-labelledby": tabId(panel, panel) })}
+      >
         {Content && isLanded ? <Mount Component={Content} {...props} /> : null}
       </div>
       {CORNERS.map((corner) => (

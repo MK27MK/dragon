@@ -1,8 +1,10 @@
 import { Emitter, type Disposable, type Event } from "./events";
 import {
   flatten,
+  hasLeaf,
   insert,
   insertAtRoot,
+  insertTab,
   layout,
   leaf,
   leafIds,
@@ -10,6 +12,11 @@ import {
   remove,
   resizeSash,
   sameArrangement,
+  showTab,
+  tabsOf,
+  tileOf,
+  tilesOf,
+  widgetIds,
   type Edge,
   type Metrics,
   type Node,
@@ -22,7 +29,11 @@ import { readActivePanel, readGrid, writeGrid, type SerializedLayout, type Seria
 export type { SerializedLayout, SerializedPanel };
 export type { Disposable, Event };
 
-/** Where a new widget goes: beside a widget, or against one edge of the whole workspace. */
+/**
+ * Where a new widget goes: beside a widget, or against one edge of the whole workspace. `within`
+ * makes it a tab of the widget's tile, before the tab number `index`; without the host's `hasTabs` it
+ * goes to the right.
+ */
 export type Direction = "left" | "right" | "above" | "below" | "within";
 
 export type AddPanelOptions = {
@@ -59,6 +70,11 @@ export type DragonHost = {
   showsDropPreview: () => boolean;
   /** What other tiles do while one is dragged (see `DragMode`), read as the drag starts. A host without it gets `standard`. */
   dragMode?: () => DragMode;
+  /**
+   * Whether a tile can hold several widgets as tabs, off without it. A workspace without tabs opens
+   * the tabs of a saved layout as tiles of their own.
+   */
+  hasTabs?: boolean;
 };
 
 /**
@@ -81,8 +97,8 @@ export const NO_HOST: DragonHost = {
   showsDropPreview: () => false,
 };
 
-/** Where `moveTo` puts a widget: beside `referencePanel`, or against an edge of the whole workspace. */
-export type MoveToOptions = { referencePanel?: string; position?: Direction | Edge };
+/** Where `moveTo` puts a widget: beside `referencePanel` or as its tab, or against an edge of the whole workspace. */
+export type MoveToOptions = { referencePanel?: string; position?: Direction | Edge; index?: number };
 
 export const edgeOfDirection = (direction: Direction | Edge | undefined): Edge =>
   direction === "above" || direction === "top"
@@ -130,10 +146,10 @@ export class DragonPanelApi {
     return this.containerApi.activePanel?.id === this.panel.id;
   }
 
-  /** A widget is shown unless another one is maximized over it. */
+  /** A widget is shown unless it is behind another tab, or another widget is maximized over it. */
   get isVisible(): boolean {
-    const maximized = this.containerApi.maximizedId;
-    return maximized === null || maximized === this.panel.id;
+    const { maximizedId, tree } = this.containerApi;
+    return maximizedId === null ? (tileOf(tree, this.panel.id)?.id ?? this.panel.id) === this.panel.id : maximizedId === this.panel.id;
   }
 
   readonly onDidParametersChange: Event<Record<string, unknown>> = this.#parametersChanged.event;
@@ -189,7 +205,7 @@ export class DragonPanelApi {
 /** Every widget object gets its own; see `DragonPanel.mountKey`. */
 let nextMountKey = 0;
 
-/** One widget of the workspace, in its own tile. */
+/** One widget of the workspace. It has a tile element of its own, hidden while the widget is behind another tab. */
 export class DragonPanel {
   readonly api: DragonPanelApi;
   /** Stands in for the tile's element until React mounts it, so callers never see null. */
@@ -266,7 +282,7 @@ function write(element: HTMLElement, rect: Rect): void {
 
 /**
  * The workspace's layout, as the app has always addressed it. Dragon owns a
- * BSP tree of single tiles; this is the surface the rest of the app calls,
+ * BSP tree of tiles; this is the surface the rest of the app calls,
  * reading and writing the layout JSON the app has always saved.
  */
 export class DragonApi {
@@ -449,6 +465,15 @@ export class DragonApi {
   preview(tree: Node): void {
     this.#preview = tree;
     this.draw();
+    if (this.host.hasTabs) this.notifyRender();
+  }
+
+  /** The widgets in the tab bar over `id`, as drawn: the bar of a dragged tile has the tabs that the drag carries. */
+  tabsOf(id: string): readonly string[] {
+    const previewed = tileOf(this.#preview, id);
+    if (previewed) return tabsOf(previewed);
+    const tabs = tabsOf(tileOf(this.#tree, id) ?? leaf(id));
+    return this.#preview ? tabs.filter((tab) => !hasLeaf(this.#preview!, tab)) : tabs;
   }
 
   #sashes: Sash[] = [];
@@ -479,10 +504,17 @@ export class DragonApi {
    */
   setTree(next: Node | null): void {
     const before = this.#tree;
+    const wasPreviewing = this.#preview !== null;
     this.#preview = null;
     this.#tree = next && flatten(next);
     this.draw();
-    if (!sameArrangement(before, this.#tree)) this.#layoutChange.fire();
+    const isSame = sameArrangement(before, this.#tree);
+    // React draws the tab bars, so it hears of a change of tabs.
+    if (this.host.hasTabs && (!isSame || wasPreviewing)) this.notifyRender();
+    if (isSame) return;
+    const frontId = this.#active && tileOf(this.#tree, this.#active)?.id;
+    if (frontId) this.setActivePanel(frontId);
+    this.#layoutChange.fire();
   }
 
   addPanel(options: AddPanelOptions): DragonPanel {
@@ -507,11 +539,12 @@ export class DragonApi {
     if (!tree) return leaf(id);
     const edge = edgeOfDirection(position?.direction);
     const reference = position?.referencePanel;
-    if (reference && leafIds(tree).includes(reference)) return insert(tree, reference, edge, id);
-    if (position?.direction && !reference) return insertAtRoot(tree, edge, id);
+    const isTab = this.host.hasTabs && position?.direction === "within";
+    if (!isTab && position?.direction && !reference) return insertAtRoot(tree, edge, id);
     // No reference: beside the active widget.
-    const anchor = this.#active && leafIds(tree).includes(this.#active) ? this.#active : leafIds(tree).at(-1);
-    return anchor ? insert(tree, anchor, edge, id) : leaf(id);
+    const anchor = [reference, this.#active].find((widget) => widget && hasLeaf(tree, widget)) ?? leafIds(tree).at(-1)!;
+    // Behind the tab in front: `addPanel` brings it forward by making it active.
+    return isTab ? showTab(insertTab(tree, anchor, id, position.index), tileOf(tree, anchor)!.id) : insert(tree, anchor, edge, id);
   }
 
   removePanel(panel: DragonPanel | { id: string }): void {
@@ -520,23 +553,26 @@ export class DragonApi {
     this.#panels.delete(removed.id);
     this.#order = this.#order.filter((id) => id !== removed.id);
     if (this.#maximized === removed.id) this.maximize(null);
+    const tabs = tabsOf(tileOf(this.#tree, removed.id) ?? leaf(removed.id));
     this.setTree(this.#tree ? remove(this.#tree, removed.id) : null);
-    if (this.#active === removed.id) this.setActivePanel(this.#tree ? (leafIds(this.#tree)[0] ?? null) : null);
+    // The tab that takes its place, else the first tile.
+    const next = this.#tree && (tilesOf(this.#tree).find(({ id }) => tabs.includes(id))?.id ?? leafIds(this.#tree)[0]);
+    if (this.#active === removed.id) this.setActivePanel(next ?? null);
     this.#removePanelEvent.fire(removed);
     this.notifyRender();
   }
 
-  /** Moves a widget beside another one, or against an edge of the whole workspace. */
-  movePanel(id: string, { referencePanel, position }: MoveToOptions): void {
+  /** Moves a widget beside another one or into its tile as a tab, or against an edge of the whole workspace. */
+  movePanel(id: string, { referencePanel: target, position, index }: MoveToOptions): void {
     const tree = this.#tree;
     if (!tree || !this.#panels.has(id)) return;
     const without = remove(tree, id);
     const edge = edgeOfDirection(position);
     if (!without) return;
-    const target = referencePanel;
-    this.setTree(target && target !== id && leafIds(without).includes(target) ? insert(without, target, edge, id) : insertAtRoot(without, edge, id));
+    if (!target || target === id || !hasLeaf(without, target)) this.setTree(insertAtRoot(without, edge, id));
+    else if (this.host.hasTabs && position === "within") this.setTree(insertTab(without, target, id, index));
+    else this.setTree(insert(without, target, edge, id));
   }
-
 
   /** Moves one sash by `deltaPx` along its split. */
   resize(sash: Pick<Sash, "path" | "index">, deltaPx: number): void {
@@ -544,11 +580,18 @@ export class DragonApi {
     this.setTree(resizeSash(this.#tree, sash, deltaPx, this.container, this.#metrics));
   }
 
+  /** Makes a widget the active one, and brings its tab forward. */
   setActivePanel(id: string | null): void {
     if (this.#active === id) return;
     const before = this.#active ? this.#panels.get(this.#active) : undefined;
     this.#active = id;
     this.#revision += 1;
+    const inFront = id && tileOf(this.#tree, id)?.id;
+    if (inFront && inFront !== id) {
+      // A maximized tile stays maximized as its tab changes.
+      if (this.#maximized === inFront) this.maximize(id);
+      this.setTree(showTab(this.#tree!, id));
+    }
     before?.api.notifyActive(false);
     const panel = id ? this.#panels.get(id) : undefined;
     panel?.api.notifyActive(true);
@@ -593,8 +636,8 @@ export class DragonApi {
    * it, as when another workspace is shown, they are rebuilt.
    */
   fromJSON(layout: SerializedLayout, options: FromJsonOptions = {}): void {
-    const tree = readGrid(layout);
-    const ids = tree ? leafIds(tree) : [];
+    const tree = readGrid(layout, this.host.hasTabs);
+    const ids = tree ? widgetIds(tree) : [];
     const gone = this.panels.filter((panel) => !ids.includes(panel.id));
     for (const panel of gone) {
       this.#panels.delete(panel.id);
@@ -623,7 +666,7 @@ export class DragonApi {
     const saved = readActivePanel(layout);
     const active = saved && this.#panels.has(saved) ? saved : (ids[0] ?? null);
     this.#active = active;
-    this.setTree(tree);
+    this.setTree(tree && active ? showTab(tree, active) : tree);
     for (const panel of gone) this.#removePanelEvent.fire(panel);
     this.notifyRender();
     this.#layoutFromJson.fire();

@@ -1,9 +1,9 @@
-import { flatten, leaf, normalize, split, type Dir, type Node, type WidgetId } from "./tree";
+import { flatten, leaf, normalize, split, stack, tabsOf, type Dir, type Node, type WidgetId } from "./tree";
 import type { Rect } from "./drop-target";
 
 /**
  * Dragon reads and writes the layout document of dockview 5 (`toJSON()`): a
- * grid of leaves, each holding one widget, and the widgets' params beside it.
+ * grid of leaves, each holding the widgets of one tile, and the widgets' params beside it.
  *
  * The grid alternates direction by depth from `orientation`, which is exactly
  * Dragon's own invariant — a split never has a child of its own direction — so
@@ -42,7 +42,7 @@ const flip = (dir: Dir): Dir => (dir === "row" ? "col" : "row");
 const isBranch = (node: SerializedGridNode): node is Extract<SerializedGridNode, { type: "branch" }> =>
   node.type === "branch" && Array.isArray(node.data);
 
-/** The widgets a saved leaf held: its active view first, so a stray tab stack opens as tiles instead of vanishing. */
+/** The widgets a saved leaf held: its active view first. */
 function viewsOf(data: SerializedLeafData): WidgetId[] {
   const views = (data.views ?? []).filter((view) => typeof view === "string");
   const active = data.activeView && views.includes(data.activeView) ? data.activeView : views[0];
@@ -51,17 +51,18 @@ function viewsOf(data: SerializedLeafData): WidgetId[] {
 }
 
 /** A node of the saved grid as a Dragon subtree; null for a leaf that held no widget. */
-function readNode(node: SerializedGridNode, dir: Dir): Node | null {
+function readNode(node: SerializedGridNode, dir: Dir, hasTabs: boolean): Node | null {
   if (!isBranch(node)) {
     const views = viewsOf(node.data ?? {});
     if (views.length === 0) return null;
-    // A leaf with more than one view predates single-widget tiles: open them as a column of tiles.
+    if (hasTabs && views.length > 1) return stack(node.data.views!.filter((view) => views.includes(view)), views[0]);
+    // A workspace without tabs opens them as a column of tiles.
     return views.length === 1 ? leaf(views[0]) : split(flip(dir), views.map(leaf));
   }
   const kids: Node[] = [];
   const sizes: number[] = [];
   node.data.forEach((child) => {
-    const kid = readNode(child, flip(dir));
+    const kid = readNode(child, flip(dir), hasTabs);
     if (!kid) return;
     kids.push(kid);
     sizes.push(typeof child.size === "number" && child.size > 0 ? child.size : 1);
@@ -70,9 +71,9 @@ function readNode(node: SerializedGridNode, dir: Dir): Node | null {
   return { t: "split", dir, kids, sizes: normalize(sizes) };
 }
 
-/** The saved layout's tree; null when it holds no widget. */
-export function readGrid(layout: SerializedLayout): Node | null {
-  const root = readNode(layout.grid.root, dirOf(layout.grid.orientation));
+/** The saved layout's tree; null when it holds no widget. Without `hasTabs`, tabs become tiles of their own. */
+export function readGrid(layout: SerializedLayout, hasTabs = false): Node | null {
+  const root = readNode(layout.grid.root, dirOf(layout.grid.orientation), hasTabs);
   return root && flatten(root);
 }
 
@@ -112,7 +113,7 @@ export const readPanelIds = (layout: SerializedLayout): WidgetId[] => {
 export function writeGrid(root: Node | null, container: Rect, gap: number): SerializedLayout["grid"] {
   const orientation = orientationOf(root?.t === "split" ? root.dir : "row");
   const write = (node: Node, box: Rect): SerializedGridNode => {
-    if (node.t === "leaf") return { type: "leaf", data: { id: node.id, views: [node.id], activeView: node.id } };
+    if (node.t === "leaf") return { type: "leaf", data: { id: node.id, views: [...tabsOf(node)], activeView: node.id } };
     const row = node.dir === "row";
     const span = Math.max(0, (row ? box.width : box.height) - gap * (node.kids.length - 1));
     return {

@@ -1,5 +1,5 @@
 import type { DragonApi } from "./api";
-import { axisOf, insert, insertAtRoot, isLeading, layout, remove, resizeSash, swap, type Edge, type Node, type Sash } from "./tree";
+import { axisOf, insert, insertAtRoot, isLeading, layout, remove, resizeSash, swap, tileOf, type Edge, type Node, type Sash } from "./tree";
 import { sashPast } from "./drag";
 
 /**
@@ -32,12 +32,13 @@ export function neighbour(api: DragonApi, id: string, edge: Edge): string | null
 export function moved(api: DragonApi, id: string, edge: Edge): Node | null {
   const tree = api.tree;
   if (!tree) return null;
-  const without = remove(tree, id);
+  const tile = tileOf(tree, id);
+  const without = tile && remove(tree, tile);
   if (!without) return null;
-  const target = neighbour(api, id, edge);
+  const target = neighbour(api, tile.id, edge);
   // Towards the neighbour means landing on its far side, as i3 moves a window.
   const landing: Edge = isLeading(edge) ? (axisOf(edge) === "row" ? "left" : "top") : axisOf(edge) === "row" ? "right" : "bottom";
-  return target ? insert(without, target, landing, id) : insertAtRoot(without, edge, id);
+  return target ? insert(without, target, landing, tile) : insertAtRoot(without, edge, tile);
 }
 
 /** The tile exchanged with its neighbour in a direction; the tree as it was when it has none. */

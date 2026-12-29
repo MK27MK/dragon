@@ -1,7 +1,7 @@
 import type { Rect } from "./drop-target";
 import { glideFrames, isSameRect } from "./flip";
-import type { DragonApi } from "./api";
-import type { Node } from "./tree";
+import type { DragonApi, DragonPanel } from "./api";
+import { tileOf, type Node } from "./tree";
 import { withCurrentParams, type SerializedLayout } from "./serialize";
 
 /** A landing, or a glide home. `.dragon-slot` in dragon.css follows the reflow on the same duration and curve. */
@@ -90,12 +90,18 @@ export function animateLayout<T>(api: DragonApi, change: () => T, heldPanelId?: 
   if (reducedMotion()) return change();
   const held = new Set(typeof heldPanelId === "string" ? [heldPanelId] : heldPanelId);
   const origin = api.viewport;
-  const before = new Map(api.panels.filter((panel) => !held.has(panel.id)).map((panel) => [panel.id, rectOf(panel.element)]));
+  // A widget behind another tab glides from the box of its tile, if the change brings it forward.
+  const elementOf = (panel: DragonPanel) => {
+    const shownId = api.drawnRect(panel.id) ? undefined : tileOf(api.tree, panel.id)?.id;
+    return (shownId && api.getPanel(shownId)?.element) || panel.element;
+  };
+  const before = new Map(api.panels.filter((panel) => !held.has(panel.id)).map((panel) => [panel.id, rectOf(elementOf(panel))]));
   for (const panel of api.panels) if (!held.has(panel.id)) stopGliding(panel.element);
   const result = change();
   for (const panel of api.panels) {
     if (held.has(panel.id)) continue;
     const drawn = api.drawnRect(panel.id);
+    if (api.host.hasTabs && !drawn) continue;
     glide(panel.element, before.get(panel.id), drawn && { ...drawn, left: drawn.left + origin.left, top: drawn.top + origin.top });
   }
   return result;

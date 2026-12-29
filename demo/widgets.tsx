@@ -54,7 +54,7 @@ function Notes({ api, params }: DragonPanelProps) {
   );
 }
 
-const TASKS = ["Drag this tile by its header", "Drag a gap to resize", "Drag a corner to split", "Press Escape while dragging"];
+const TASKS = ["Drag this tab out of its tile", "Drop a tile on another to make a tab", "Drag a gap to resize", "Drag a corner to split", "Press Escape while dragging"];
 
 /** Dragon renders no tile when its params change, so this one listens for the change. */
 function Tasks({ api }: DragonPanelProps) {

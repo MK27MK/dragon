@@ -40,6 +40,37 @@
   min-width: 0;
 }
 
+/* The tabs of a tile, each the header of a widget. Both widths are in drop-target.ts too,
+   which finds the place of a dropped tab with them. */
+.dragon-header[role="tablist"] {
+  padding-right: 32px;
+  touch-action: none;
+}
+
+.dragon-header > .dragon-tab[role="tab"] {
+  position: relative;
+  flex: 0 1 160px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.dragon-tab[aria-selected="false"] {
+  color: var(--dragon-muted);
+}
+
+.dragon-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--dragon-highlight);
+}
+
+.dragon-tab:focus-visible {
+  outline: 2px solid var(--dragon-highlight);
+  outline-offset: -2px;
+}
+
 .dragon-body {
   flex: 1;
   min-height: 0;

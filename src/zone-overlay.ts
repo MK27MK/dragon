@@ -27,7 +27,11 @@ export type ZoneState = {
 };
 
 const labelOf = ({ placement }: DropZone) =>
-  !placement ? "slot" : `${placement.tileId ?? "workspace"} ${placement.edge}${placement.level ? ` ·${placement.level}` : ""}`;
+  !placement
+    ? "slot"
+    : "tabIndex" in placement
+      ? `${placement.tileId} tab ${placement.tabIndex}`
+      : `${placement.tileId ?? "workspace"} ${placement.edge}${placement.level ? ` ·${placement.level}` : ""}`;
 
 function place(element: HTMLElement, rect: Rect, origin: Rect): void {
   // Root zones reach far past the workspace: drawn up to its edge and a band beyond.

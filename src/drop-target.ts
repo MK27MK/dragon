@@ -6,8 +6,9 @@ export type Edge = "left" | "right" | "top" | "bottom";
 
 // A tile is placed against an edge of another tile, or of the whole layout
 // when tileId is null. `level` above 0 places it beside the tile's row or
-// column instead, that many containers up.
-export type Placement = { tileId: string | null; edge: Edge; level?: number };
+// column instead, that many containers up. With `tabIndex` it joins the other
+// tile, before that one of its tabs.
+export type Placement = { tileId: string | null; edge: Edge; level?: number } | { tileId: string; tabIndex: number };
 
 /**
  * A region of the workspace and the drop it stands for. `placement` null
@@ -15,20 +16,35 @@ export type Placement = { tileId: string | null; edge: Edge; level?: number };
  * point the region is tested with: the pointer for the workspace's own edges,
  * which a hand reaches by pushing against them, the hand (`dragHand`) for
  * the tiles. The zones of one tile never overlap, nor do the workspace's.
+ * `preview` is the box that shows the drop when it is not the tile's own: the
+ * place of a new tab in its bar.
  */
-export type DropZone = { rect: Rect; placement: Placement | null; aim: "pointer" | "hand" };
+export type DropZone = { rect: Rect; placement: Placement | null; aim: "pointer" | "hand"; preview?: Rect };
 
 /**
  * A tile as the user sees it during the drag, the dragged one's slot included.
  * `dir`: the direction of the split the tile sits in once the dragged tile is
  * taken out. `levels`: how many containers share each edge (see `containersAt`).
+ * `tabs`: the tab bar of the tile, missing in a workspace without tabs.
  */
 export type Tile = {
   id: string;
   rect: Rect;
   dir: Dir;
   levels?: Partial<Record<Edge, number>>;
+  tabs?: TabBar;
 };
+
+/** A tab bar during a drag. `nOfTabs` leaves the dragged tabs out; `hasDraggedTabs` says that they come from this bar. */
+export type TabBar = { nOfTabs: number; nOfDraggedTabs: number; barHeightPx: number; hasDraggedTabs: boolean };
+
+/** The maximum tab width, and the free width at the end of a tab bar, which drags the whole tile. `.dragon-tab` in dragon.css repeats both. */
+const TAB_WIDTH_PX = 160;
+const FREE_BAR_WIDTH_PX = 32;
+/** The share of a tile's length, along its split, whose drop makes a tab. */
+const TAB_SHARE = 0.4;
+/** The top band of a workspace with tabs, thin so that it leaves the tab bars under it reachable. */
+const TOP_BAND_OVER_TABS_PX = 8;
 
 /** The share of a tile's size each edge across its split takes. */
 const CROSS_BAND = 0.25;
@@ -103,10 +119,13 @@ function edgeZones(tile: Tile, edge: Edge, region: Rect): DropZone[] {
  * band each (a quarter of the tile, never thinner than MIN_ZONE nor thicker
  * than a third), the two along it the halves of the rest. Along its split a
  * drop places the tile beside the target in the same row or column, which is
- * the usual move; across it, a drop splits the target.
+ * the usual move; across it, a drop splits the target. In a workspace with
+ * tabs the zones partition the tile below its tab bar, and the middle of the
+ * halves is a zone too, for a drop that makes a tab.
  */
 function tileZones(tile: Tile): DropZone[] {
-  const { rect } = tile;
+  const { tabs } = tile;
+  const rect = tabs ? cut(tile.rect, "top", tabs.barHeightPx)[1] : tile.rect;
   const isRow = tile.dir === "row";
   const across = isRow ? rect.height : rect.width;
   const band = Math.min(Math.max(CROSS_BAND * across, MIN_ZONE), across / 3);
@@ -114,14 +133,39 @@ function tileZones(tile: Tile): DropZone[] {
   const [first, afterFirst] = cut(rect, leading, band);
   const [last, middle] = cut(afterFirst, trailing, band);
   const [before, after]: [Edge, Edge] = isRow ? ["left", "right"] : ["top", "bottom"];
-  const half = (isRow ? middle.width : middle.height) / 2;
-  const [start, end] = cut(middle, before, half);
+  const sideShare = tabs ? (1 - TAB_SHARE) / 2 : 1 / 2;
+  const [start, afterStart] = cut(middle, before, (isRow ? middle.width : middle.height) * sideShare);
+  const [end, center] = tabs ? cut(afterStart, after, (isRow ? middle.width : middle.height) * sideShare) : [afterStart];
   return [
     ...edgeZones(tile, leading, first),
     ...edgeZones(tile, trailing, last),
     ...edgeZones(tile, before, start),
     ...edgeZones(tile, after, end),
+    ...(tabs && center
+      ? [{ rect: center, placement: tabs.hasDraggedTabs ? null : { tileId: tile.id, tabIndex: tabs.nOfTabs }, aim: "hand" as const }]
+      : []),
   ];
+}
+
+/**
+ * The zones of a tile's tab bar, one per place a new tab can take, tested with
+ * the pointer: each reaches from the middle of the tab before it to the middle
+ * of the tab after, with the tabs as wide as they are once the new one is in.
+ */
+function tabBarZones({ id, rect, tabs }: Tile): DropZone[] {
+  if (!tabs?.barHeightPx) return [];
+  const [bar] = cut(rect, "top", tabs.barHeightPx);
+  const width = Math.max(0, Math.min(TAB_WIDTH_PX, (bar.width - FREE_BAR_WIDTH_PX) / (tabs.nOfTabs + tabs.nOfDraggedTabs)));
+  return Array.from({ length: tabs.nOfTabs + 1 }, (_, tabIndex) => {
+    const left = tabIndex === 0 ? bar.left : bar.left + (tabIndex - 0.5) * width;
+    const end = tabIndex === tabs.nOfTabs ? right(bar) : bar.left + (tabIndex + 0.5) * width;
+    return {
+      rect: { ...bar, left, width: end - left },
+      placement: { tileId: id, tabIndex },
+      aim: "pointer",
+      preview: { ...bar, left: bar.left + tabIndex * width, width: tabs.nOfDraggedTabs * width },
+    };
+  });
 }
 
 /**
@@ -131,14 +175,14 @@ function tileZones(tile: Tile): DropZone[] {
  * the pointer has pushed towards it, half a band at least, so a drag that
  * starts from a header against the top does not land at the top.
  */
-function rootZones(container: Rect, start: Point, rootBand: number): DropZone[] {
+function rootZones(container: Rect, start: Point, rootBand: number, topBand: number): DropZone[] {
   const startDistance: Record<Edge, number> = {
     left: start.x - container.left,
     right: right(container) - start.x,
     top: start.y - container.top,
     bottom: bottom(container) - start.y,
   };
-  const depth = (edge: Edge) => Math.max(0, Math.min(rootBand, startDistance[edge] - rootBand / 2));
+  const depth = (edge: Edge) => Math.max(0, Math.min(edge === "top" ? topBand : rootBand, startDistance[edge] - rootBand / 2));
   const along = (low: number, high: number) => ({ low: low + rootBand, size: Math.max(0, high - low - 2 * rootBand) });
   const columns = along(container.left, right(container));
   const rows = along(container.top, bottom(container));
@@ -160,10 +204,11 @@ type DropQuery = {
   rootBand: number;
 };
 
-/** Every zone of a drag, the workspace's edges first: they win over the tile under the hand. */
+/** Every zone of a drag, the workspace's edges and the tab bars first: they win over the tile under the hand. */
 export function dropZones({ tiles, draggedId, container, start, rootBand }: DropQuery): DropZone[] {
   return [
-    ...rootZones(container, start, rootBand),
+    ...rootZones(container, start, rootBand, tiles.some(({ tabs }) => tabs) ? TOP_BAND_OVER_TABS_PX : rootBand),
+    ...tiles.filter(({ id }) => id !== draggedId).flatMap(tabBarZones),
     ...tiles.flatMap((tile): DropZone[] =>
       tile.id === draggedId ? [{ rect: tile.rect, placement: null, aim: "hand" }] : tileZones(tile),
     ),

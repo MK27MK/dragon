@@ -1,16 +1,24 @@
 import { drawnRect, type DragonApi, type DragonPanelApi } from "./api";
 import {
   containersAt,
+  hasLeaf,
   insert,
   insertAtRoot,
+  insertTab,
   layout,
+  leaf,
   leafIds,
   parentDirOf,
   remove,
   reorder,
   resizeSash,
   sameArrangement,
+  showTab,
+  tabsOf,
+  tileOf,
+  tilesOf,
   type Edge,
+  type Leaf,
   type Metrics,
   type Node,
   type Rect,
@@ -45,22 +53,49 @@ export type Candidate = { tree: Node; placement: Placement; zone: DropZone };
 
 const inPage = (rect: Rect, origin: Rect): Rect => ({ ...rect, left: rect.left + origin.left, top: rect.top + origin.top });
 
+/** The height of the headers, which are the tab bars too; 0 in a workspace without tabs. */
+const barHeightOf = (api: DragonApi) =>
+  api.host.hasTabs ? Math.max(0, ...api.panels.map(({ mounted }) => mounted?.querySelector<HTMLElement>(":scope > .dragon-header")?.offsetHeight ?? 0)) : 0;
+
 /**
- * The zones a drag aims at, drawn on `tested`, the tree as the user sees it:
- * the dragged tile's slot keeps the layout, every other tile is cut into the
- * zones `dropZones` gives it, and the workspace's edges take a band each.
+ * The zones a drag of `dragged`, a widget or a tile with its tabs, aims at,
+ * drawn on `tested`, the tree as the user sees it: the dragged tile's slot
+ * keeps the layout, every other tile is cut into the zones `dropZones` gives
+ * it, and the workspace's edges take a band each. A tile that keeps other tabs
+ * as the drag takes one of its own is an other tile.
  */
-export function zonesOf(api: DragonApi, tested: Node, draggedId: string, start: Point, origin: Rect = api.viewport): DropZone[] {
+export function zonesOf(
+  api: DragonApi,
+  tested: Node,
+  dragged: string | Leaf,
+  start: Point,
+  origin: Rect = api.viewport,
+  barHeightPx = barHeightOf(api),
+): DropZone[] {
   const container = { left: origin.left, top: origin.top, width: origin.width, height: origin.height };
-  const without = remove(tested, draggedId);
+  const without = remove(tested, dragged);
   const { rects } = layout(tested, api.container, api.metrics);
-  const tiles = leafIds(tested).map((id) => ({
-    id,
-    rect: inPage(rects[id], origin),
-    // Its edges read on the tree the drop is built in, without the dragged tile.
-    dir: without && id !== draggedId ? parentDirOf(without, id) : parentDirOf(tested, id),
-    levels: Object.fromEntries(EDGES.map((edge) => [edge, containersAt(tested, id, edge).length])),
-  }));
+  const draggedIds = typeof dragged === "string" ? [dragged] : tabsOf(dragged);
+  const [draggedId] = draggedIds;
+  const tiles = tilesOf(tested).map((tile) => {
+    const otherTabs = tabsOf(tile).filter((id) => !draggedIds.includes(id));
+    const id = otherTabs[0] ?? draggedId;
+    return {
+      id,
+      rect: inPage(rects[tile.id], origin),
+      // Its edges read on the tree the drop is built in, without the dragged tile.
+      dir: without && id !== draggedId ? parentDirOf(without, id) : parentDirOf(tested, id),
+      levels: Object.fromEntries(EDGES.map((edge) => [edge, containersAt(tested, id, edge).length])),
+      ...(api.host.hasTabs && {
+        tabs: {
+          nOfTabs: otherTabs.length,
+          nOfDraggedTabs: draggedIds.length,
+          barHeightPx,
+          hasDraggedTabs: otherTabs.length < tabsOf(tile).length,
+        },
+      }),
+    };
+  });
   return dropZones({ tiles, draggedId, container, start, rootBand: ROOT_BAND });
 }
 
@@ -76,7 +111,7 @@ export function zonesOf(api: DragonApi, tested: Node, draggedId: string, start: 
  */
 export function aim(
   api: DragonApi,
-  draggedId: string,
+  dragged: string | Leaf,
   start: Point,
   pointer: Point,
   grabbedAt: Rect,
@@ -86,22 +121,22 @@ export function aim(
 ): Candidate | null {
   const tree = base ?? api.tree;
   if (!tree) return null;
-  const without = remove(tree, draggedId);
+  const without = remove(tree, dragged);
   if (!without) return null;
-  const zone = zoneAt(zones ?? zonesOf(api, hit ?? tree, draggedId, start), pointer, dragHand(start, grabbedAt, pointer));
+  const zone = zoneAt(zones ?? zonesOf(api, hit ?? tree, dragged, start), pointer, dragHand(start, grabbedAt, pointer));
   const target = zone?.placement;
   if (!zone || !target) return null;
-  const candidate: Candidate =
-    target.tileId === null
-      ? { tree: insertAtRoot(without, target.edge, draggedId), placement: target, zone }
-      : {
-          // Among siblings the tile only changes place: its neighbours keep their shares.
-          tree:
-            (!target.level && reorder(tree, draggedId, target.tileId, target.edge)) ||
-            insert(without, target.tileId, target.edge, draggedId, target.level),
-          placement: target,
-          zone,
-        };
+  const draggedId = typeof dragged === "string" ? dragged : dragged.id;
+  const isWholeTile = !tabsOf(tileOf(tree, draggedId) ?? leaf(draggedId)).some((id) => hasLeaf(without, id));
+  const dropped =
+    "tabIndex" in target
+      ? insertTab(without, target.tileId, dragged, target.tabIndex)
+      : target.tileId === null
+        ? insertAtRoot(without, target.edge, dragged)
+        : // Among siblings the tile only changes place: its neighbours keep their shares.
+          (isWholeTile && !target.level && reorder(tree, draggedId, target.tileId, target.edge)) ||
+          insert(without, target.tileId, target.edge, dragged, target.level);
+  const candidate: Candidate = { tree: dropped, placement: target, zone };
   // The drop the tile already sits at changes nothing, so it must not reshare
   // the row: this is the whole of "no unrelated tile moves".
   return !hit && sameArrangement(candidate.tree, tree) ? null : candidate;
@@ -163,6 +198,8 @@ export type TileDragOptions = {
   grabbedAt?: Rect;
   before?: SerializedLayout;
   discardOnCancel?: boolean;
+  /** Whether the drag takes the other tabs of the tile along. Without it a tab leaves its tile alone. */
+  isWholeTile?: boolean;
 };
 
 /**
@@ -173,7 +210,8 @@ export type TileDragOptions = {
  * With the host's `live-reflow` mode the workspace commits the candidate tree
  * while the drag is in flight instead, once the aim has held its zone for
  * DWELL_MS, and a move once made is kept until the aim clearly leaves the zone
- * that made it.
+ * that made it. A drop that makes a tab waits for the release in this mode too:
+ * a tile that made room for it would hide the tab bar it goes in.
  */
 export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: PointerEvent, options: TileDragOptions = {}): boolean {
   if (layoutGestureState.active || event.button > 0 || api.hasMaximizedGroup()) return false;
@@ -182,13 +220,23 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   const { trash, recordStep, closeTile } = api.host;
   const participants = api.toJSON();
   const participantIds = new Set(Object.keys(participants.panels));
-  const treeAtStart = api.tree;
-  /** The layout a detached tile leaves; null in live reflow mode, and for a lone tile, which leaves none. */
-  const vacated = treeAtStart && api.host.dragMode?.() !== "live-reflow" ? remove(treeAtStart, panel.id) : null;
+  // A drag brings its tab forward, as a press on it does.
+  const treeAtStart = api.tree && showTab(api.tree, panel.id);
+  const homeTile = tileOf(treeAtStart, panel.id) ?? leaf(panel.id);
+  const dragged = options.isWholeTile ? homeTile : leaf(panel.id);
+  /** The layout without the dragged tile; null for a lone tile, which leaves none. */
+  const remaining = treeAtStart && remove(treeAtStart, dragged);
+  const isLive = api.host.dragMode?.() === "live-reflow";
+  /** The layout a detached tile leaves; null in live reflow mode. */
+  const vacated = isLive ? null : remaining;
+  /** The tab its tile shows once the drag has taken the dragged one; none when it takes them all. */
+  const revealedId = remaining && tilesOf(remaining).find(({ id }) => tabsOf(homeTile).includes(id))?.id;
   // The slot is only shown: the drop is decided by the zones, shown or not.
   const isShowingSlot = vacated !== null || api.host.showsDropPreview();
   const start: Point = { x: event.clientX, y: event.clientY };
-  const tileAtStart = options.grabbedAt ?? rectOf(panel.element);
+  // A tab behind another one has no box of its own yet.
+  const shownId = tileOf(api.tree, panel.id)?.id ?? panel.id;
+  const tileAtStart = options.grabbedAt ?? rectOf(api.getPanel(shownId)?.element ?? panel.element);
   // The hand is measured from this box: a detached tile, smaller than the one grabbed, aims with the pointer itself.
   const aimBox: Rect = vacated ? { left: start.x, top: start.y, width: 0, height: 0 } : tileAtStart;
   const grab = grabOf(tileAtStart, start);
@@ -199,8 +247,11 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   let hasMoved = false;
   /** The live move the gesture last made, which the pointer is tested against. */
   let accepted = vacated ?? treeAtStart;
-  /** The layout a release makes of a detached tile. */
+  /** The layout a release makes of a detached tile, or of a new tab. */
   let landing = treeAtStart;
+  /** The zone of the tab a release makes; null for any other drop. */
+  let tabZone: DropZone | null = null;
+  let barHeightPx = 0;
   /** The zone that made that move, as it was drawn then: the move holds while the aim stays in it. */
   let committed: DropZone | null = null;
   /** A drop the aim has held since `since`, which becomes the move once it has held it for DWELL_MS. */
@@ -210,7 +261,6 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   let ended = false;
   let liftShield: (() => void) | null = null;
   const slotElement = document.createElement("div");
-  slotElement.className = vacated ? `${SLOT_CLASS} ${DETACHED_SLOT_CLASS}` : SLOT_CLASS;
   // The host's place on the page, read when the drag starts and when the window
   // resizes: read on every frame, it forced a layout after the charts' own frame
   // callbacks had resized their canvases. Its size is the engine's, kept by its observer.
@@ -231,7 +281,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   const zonesNow = (viewport: Rect) => {
     const { metrics } = api;
     if (lastZones && lastZones.accepted === accepted && lastZones.metrics === metrics && sameBox(lastZones.viewport, viewport)) return lastZones.zones;
-    const zones = accepted ? zonesOf(api, accepted, panel.id, start, viewport) : [];
+    const zones = accepted ? zonesOf(api, accepted, dragged, start, viewport, barHeightPx) : [];
     lastZones = { accepted, viewport, metrics, zones };
     return zones;
   };
@@ -240,7 +290,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     const { metrics } = api;
     if (lastAim && lastAim.pointer === pointer && lastAim.accepted === accepted && lastAim.metrics === metrics && sameBox(lastAim.viewport, viewport))
       return lastAim.candidate;
-    const candidate = aim(api, panel.id, start, pointer, aimBox, treeAtStart, accepted, zonesNow(viewport));
+    const candidate = aim(api, dragged, start, pointer, aimBox, treeAtStart, accepted, zonesNow(viewport));
     lastAim = { pointer, accepted, viewport, metrics, candidate };
     return candidate;
   };
@@ -258,13 +308,17 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   };
 
   const begin = (now: number) => {
+    if (shownId !== panel.id) api.setActivePanel(panel.id);
     measureHost();
+    barHeightPx = barHeightOf(api);
     window.addEventListener("resize", measureHost);
     document.body.classList.add(ACTIVE_CLASS);
     liftShield = shieldPage("grabbing");
     stopGliding(panel.element);
     lift(panel.element);
-    if (vacated) animateLayout(api, () => api.preview(vacated), panel.id);
+    // In live reflow the tile keeps its place, and shows its next tab when the drag takes one.
+    const shownTree = vacated ?? (revealedId && treeAtStart ? showTab(treeAtStart, revealedId) : null);
+    if (shownTree) animateLayout(api, () => api.preview(shownTree), panel.id);
     trash.begin(panel.id);
     started = true;
     renderedAt = now;
@@ -273,17 +327,24 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
   // The grabbed tree itself when a drop changes nothing, every share as it was.
   const committedTree = (tree: Node) => (treeAtStart && sameArrangement(tree, treeAtStart) ? treeAtStart : tree);
 
+  const chooseLanding = ({ tree, placement, zone }: Candidate) => {
+    landing = committedTree(tree);
+    tabZone = "tabIndex" in placement ? zone : null;
+  };
+
   /** The tiles under a detached one stay still, so its drop follows the pointer with no dwell. Between two zones it keeps the last. */
   const aimLanding = (viewport: Rect) => {
     if (Math.hypot(pointer.x - start.x, pointer.y - start.y) < HOME_REACH_PX) {
       landing = treeAtStart;
+      tabZone = null;
       return;
     }
     const aimed = aimNow(viewport);
-    if (aimed) landing = committedTree(aimed.tree);
+    if (aimed) chooseLanding(aimed);
   };
 
   const retarget = (now: number, viewport: Rect) => {
+    tabZone = null;
     // Over the trash the workspace holds the shape it had: the tile is about
     // to go, and putting it back for a frame would only flicker.
     if (api.panels.length < 2 || trash.get()?.over) {
@@ -300,6 +361,11 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     // the reflow cannot slide another zone under a still pointer.
     if (committed && isInside(committed, pointer, dragHand(start, tileAtStart, pointer), HOLD_MARGIN)) {
       pending = null;
+      return;
+    }
+    if (aimed && "tabIndex" in aimed.placement) {
+      pending = null;
+      chooseLanding(aimed);
       return;
     }
     if (!aimed || sameArrangement(aimed.tree, api.tree)) {
@@ -336,8 +402,13 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     // The body follows the box the tile floats at, so its widget lays out at that size on every frame.
     float(element, slot, floatingRect(pointer, grab, size));
     // Over the trash the tile lands nowhere: no slot.
-    const landingRect = vacated && landing ? drawnRect(layout(landing, api.container, api.metrics).rects[panel.id]) : api.drawnRect(panel.id);
-    if (isShowingSlot && landingRect) placeSlot(slotElement, element.parentElement, landingRect, !trash.get()?.over);
+    const landingRect = tabZone?.preview
+      ? drawnRect(inPage(tabZone.preview, { ...viewport, left: -viewport.left, top: -viewport.top }))
+      : (vacated || tabZone) && landing
+        ? drawnRect(layout(landing, api.container, api.metrics).rects[panel.id])
+        : api.drawnRect(panel.id);
+    slotElement.className = vacated || tabZone ? `${SLOT_CLASS} ${DETACHED_SLOT_CLASS}` : SLOT_CLASS;
+    if ((isShowingSlot || tabZone) && landingRect) placeSlot(slotElement, element.parentElement, landingRect, !trash.get()?.over);
     if (isShowingZones && api.element)
       drawZones(api.element, viewport, zonesNow(viewport), {
         pointer,
@@ -425,6 +496,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     if (isTrashed) {
       const step = withCurrentParams(options.before ?? participants, api.toJSON());
       document.body.classList.add(ACTIVE_CLASS);
+      for (const id of tabsOf(dragged)) if (id !== panel.id) api.removePanel({ id });
       closeTile(api, panel, {
         before: step,
         settle: () => {
@@ -437,12 +509,12 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     }
     // Read before the drop writes the tile's new place, which its floating offset does not count from.
     const releasedRect = rectOf(panel.element);
-    if (vacated && started) {
-      // Read at the release itself: a quick drag may have drawn no frame over the drop.
-      aimLanding(viewportNow());
+    // Read at the release itself: a quick drag may have drawn no frame over the drop.
+    if (vacated && started) aimLanding(viewportNow());
+    if (started && (vacated || tabZone)) {
       hasMoved = landing !== treeAtStart;
       animateLayout(api, () => api.setTree(landing), panel.id);
-    }
+    } else if (started && revealedId && !hasMoved) animateLayout(api, () => api.setTree(treeAtStart), panel.id);
     const step = options.before ?? (hasMoved ? participants : null);
     if (step) recordStep(withCurrentParams(step, api.toJSON()));
     if (started) land(releasedRect);
@@ -454,7 +526,7 @@ export function startTileDrag(api: DragonApi, panel: DragonPanelApi, event: Poin
     if (options.discardOnCancel) return discard();
     if (!started) return;
     // The tree is put back exactly as it was: an undo of a pending gesture, not a reconstruction.
-    if ((hasMoved || vacated) && treeAtStart && samePanels(api, participantIds)) animateLayout(api, () => api.setTree(treeAtStart));
+    if ((hasMoved || vacated || revealedId) && treeAtStart && samePanels(api, participantIds)) animateLayout(api, () => api.setTree(treeAtStart));
     land();
   };
 
